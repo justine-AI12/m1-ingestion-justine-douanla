@@ -51,6 +51,25 @@ def get_retry_delay(
 
     return max(delay, seconds)
 
+# Journalisation des erreurs HTTP et des erreurs réseau avec des tentatives de retry
+def log_rate_limit(response: requests.Response) -> None:
+
+    limit = response.headers.get("X-RateLimit-Limit")
+    remaining = response.headers.get("X-RateLimit-Remaining")
+    reset = response.headers.get("X-RateLimit-Reset")
+    retry_after = response.headers.get("Retry-After")
+
+    if any(value is not None for value in (
+        limit, remaining, reset, retry_after
+    )):
+        print(
+            f"Quota HTTP | "
+            f"Limite : {limit} | "
+            f"Restant : {remaining} | "
+            f"Reset : {reset} | "
+            f"Retry-After : {retry_after}"
+        )
+
 # Gerer les erreurs HTTP et les erreurs réseau avec des tentatives de retry
 
 def get_with_retry(
@@ -81,7 +100,10 @@ def get_with_retry(
 
             continue
 
+        log_rate_limit(response)
+
         if response.status_code in RETRYABLE_STATUS_CODES:
+
 
             if attempt == max_attempts - 1:
                 response.raise_for_status()
