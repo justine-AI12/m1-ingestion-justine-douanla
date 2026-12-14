@@ -77,3 +77,20 @@ def set_checkpoint(
             )
 
             conn.commit()
+
+def reset_checkpoint(connector_name: str) -> None:
+
+    sql = """
+        DELETE FROM checkpoints
+        WHERE connector_name = :connector_name
+    """
+
+    with get_connection() as conn:
+        with conn.cursor() as cursor:
+
+            cursor.execute(
+                sql,
+                connector_name=connector_name
+            )
+
+            conn.commit()

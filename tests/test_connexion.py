@@ -1,14 +1,10 @@
-import os
-import oracledb
-from dotenv import load_dotenv
+from ingest.db import get_connection
 
-load_dotenv()
 
-DB = dict(
-    user=os.environ["DB_USER"],
-    password=os.environ["DB_PASSWORD"],
-    dsn=os.environ["DB_DSN"]
-)
+def main():
+    with get_connection() as conn:
+        print("Connexion à Oracle réussie !")
 
-with oracledb.connect(**DB) as conn:
-    print("Connexion à Oracle réussie !")
+
+if __name__ == "__main__":
+    main()
