@@ -1,9 +1,16 @@
 import requests
 
 
-def fetch(endpoint: str) -> list[dict]:
+def fetch(
+    endpoint: str,
+    params: dict | None = None
+) -> list[dict]:
 
-    response = requests.get(endpoint, timeout=30)
+    response = requests.get(
+        endpoint,
+        params=params,
+        timeout=30
+    )
 
     response.raise_for_status()
 
