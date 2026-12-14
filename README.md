@@ -504,6 +504,227 @@ Ce dépôt centralise les migrations SQL nécessaires à la création des schém
 
 Version SQL nécessaire pour le TP1 : migrations 000 à 002 incluses.
 
+
+# TP2 — Connecteurs robustes et reprise après interruption
+
+## Partie 1 — Connecteur API robuste
+
+### Objectifs
+
+- Séparer les responsabilités du connecteur.
+- Collecter l'ensemble des pages disponibles de l'API CoinGecko.
+- Gérer les erreurs réseau et HTTP transitoires.
+- Assurer la reprise après une interruption.
+- Garantir l'idempotence du stockage.
+- Automatiser les tests sans dépendre du réseau ni d'Oracle.
+
+### Architecture du connecteur
+
+| Module | Responsabilité |
+|---|---|
+| `ingest/http.py` | Collecte HTTP, retry, backoff, jitter et journalisation des quotas |
+| `ingest/store.py` | Insertion, calcul du hash, gestion des doublons et commit |
+| `ingest/db.py` | Connexion Oracle et gestion des checkpoints |
+| `ingest/coingecko.py` | Orchestration du pipeline et pagination |
+
+### Installation et configuration
+
+Créer et activer un environnement virtuel :
+
+```bash
+python -m venv .venv
+source .venv/Scripts/activate
+pip install -r requirements.txt
+```
+
+Créer le fichier de configuration :
+
+```bash
+cp .env.example .env
+```
+
+Renseigner les variables suivantes :
+
+- `DB_USER` : utilisateur Oracle.
+- `DB_PASSWORD` : mot de passe Oracle.
+- `DB_DSN` : adresse de connexion Oracle.
+- `COINGECKO_ENDPOINT` : URL de départ de l'API CoinGecko.
+
+Le fichier `.env` ne doit pas être versionné.
+
+### Migrations SQL
+
+Les migrations sont disponibles dans le dépôt SQL associé :
+
+https://github.com/justine-AI12/m1-db-justine-douanla
+
+Elles doivent être exécutées dans l'ordre suivant :
+
+| Migration | Description |
+|---|---|
+| `000_create_schemas.sql` | Création des schémas |
+| `001_init_staging.sql` | Initialisation du staging |
+| `002_init_coingecko.sql` | Création de la table CoinGecko |
+| `003_create_checkpoints.sql` | Création de la table des checkpoints |
+
+### Commandes d'exécution
+
+Vérifier la connexion Oracle :
+
+```bash
+python -m tests.test_connexion
+```
+
+Lancer le connecteur :
+
+```bash
+python -m ingest.coingecko
+```
+
+Exécuter les tests automatisés :
+
+```bash
+python -m pytest -q
+```
+
+### Pagination
+
+Le connecteur récupère les données par pages de 100 objets.
+
+Chaque page est collectée, enregistrée dans Oracle et commitée avant la sauvegarde du checkpoint.
+
+La collecte se termine lorsque l'API renvoie une liste vide.
+
+### Gestion des erreurs
+
+Le connecteur effectue au maximum cinq tentatives HTTP.
+
+Le mécanisme de retry prend en charge :
+
+- Les erreurs réseau et les timeouts.
+- Les erreurs HTTP 429, 500, 502, 503 et 504.
+- Le backoff exponentiel.
+- Le jitter aléatoire.
+- Un plafond de backoff de 60 secondes.
+- L'en-tête `Retry-After`, exprimé en secondes ou sous forme de date HTTP.
+
+Les autres erreurs HTTP 4xx provoquent un arrêt immédiat.
+
+Les informations de quota sont journalisées lorsque les en-têtes correspondants sont disponibles.
+
+### Gestion des checkpoints
+
+La table `staging.checkpoints` conserve la dernière page traitée avec succès pour chaque connecteur.
+
+Trois fonctions assurent sa gestion :
+
+- `get_checkpoint()` : lecture de la progression.
+- `set_checkpoint()` : sauvegarde ou actualisation de la progression.
+- `reset_checkpoint()` : suppression du checkpoint après une collecte complète réussie.
+
+Le checkpoint est enregistré uniquement après le commit des données.
+
+### Expérience de reprise après une panne réseau
+
+Expérience réalisée le 14 décembre 2026.
+
+L'état initial de la base contenait 500 lignes et aucun checkpoint.
+
+Une interruption réseau a été provoquée après la collecte des dix premières pages.
+
+| Indicateur | Avant la panne | Après la reprise | Total |
+|---|---:|---:|---:|
+| Objets collectés | 1 000 | 15 910 | 16 910 |
+| Lignes insérées | 1 000 | 15 909 | 16 909 |
+| Doublons ignorés | 0 | 1 | 1 |
+| Pages traitées | 10 | 160 | 170 |
+
+Le checkpoint conservé après la panne était égal à 10.
+
+Le mécanisme de retry a effectué cinq tentatives avant de propager l'exception réseau.
+
+Extrait des logs :
+
+```text
+Page 10 | Lus : 100 | Inseres : 100 | Doublons : 0
+HTTP 429. Retry dans 60.00s
+Erreur reseau. Retry dans 2.24s
+Erreur reseau. Retry dans 4.03s
+Erreur reseau. Retry dans 8.13s
+requests.exceptions.ConnectionError
+```
+
+Après rétablissement du réseau, le connecteur a poursuivi la collecte à partir de la page 11.
+
+Résultats de fin de collecte :
+
+```text
+Total collectes : 15910
+Total inseres : 15909
+Total doublons : 1
+Ingestion terminee.
+```
+
+### Vérifications SQL
+
+```sql
+SELECT COUNT(*)
+FROM staging.coingecko_raw;
+```
+
+Résultat : 17 409 lignes.
+
+```sql
+SELECT *
+FROM staging.checkpoints;
+```
+
+Résultat : aucune ligne.
+
+```sql
+SELECT source, external_id, payload_hash, COUNT(*)
+FROM staging.coingecko_raw
+GROUP BY source, external_id, payload_hash
+HAVING COUNT(*) > 1;
+```
+
+Résultat : aucun groupe de doublons.
+
+### Tests automatisés
+
+| Test | Résultat |
+|---|---|
+| Retry après une erreur transitoire | PASSED |
+| Arrêt sur une erreur permanente | PASSED |
+| Épuisement des tentatives | PASSED |
+| Pagination complète | PASSED |
+| Gestion des doublons | PASSED |
+| Reprise après une interruption | PASSED |
+
+Résultat final :
+
+```text
+...... [100%]
+6 passed in 0.29s
+```
+
+Les tests utilisent des réponses HTTP simulées, des mocks et de faux curseurs Oracle afin d'éviter les appels externes.
+
+### Comparaison avec et sans panne
+
+Une comparaison contrôlée a été réalisée sur un jeu de données stable de 500 objets.
+
+| Scénario | Objets enregistrés |
+|---|---:|
+| Collecte sans panne | 500 |
+| Collecte interrompue | 200 |
+| Collecte après reprise | 300 |
+| Total après reprise | 500 |
+
+Les deux scénarios produisent exactement les mêmes données.
+
+
+
 ## 12. Évolution du projet
 
 Ce dépôt sera progressivement enrichi avec de nouvelles sources de données, de nouveaux mécanismes d'ingestion et des tests supplémentaires au fil des travaux pratiques du module.
