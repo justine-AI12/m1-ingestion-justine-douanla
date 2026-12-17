@@ -1,3 +1,6 @@
+from pathlib import Path
+import json
+
 import os
 import uuid
 from datetime import datetime, timezone
@@ -33,6 +36,56 @@ def fetch_carburants(offset):
 
     return data["results"], data["total_count"]
 
+def fetch_between(start, end):
+    if start >= end:
+        raise ValueError("Intervalle invalide")
+
+    offset = 0
+    observations = []
+
+    while True:
+        items, total_count = fetch_carburants(offset)
+
+        if not items:
+            break
+
+        observations.extend(items)
+        offset += len(items)
+
+        if offset >= total_count:
+            break
+
+        if offset >= 10000:
+            raise RuntimeError(
+                "Limite de pagination atteinte"
+            )
+
+    return observations
+
+def extract_to_file(start, end, output_dir):
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    output_path = output_dir / (
+        f"carburants_{start:%Y%m%dT%H%M%S}"
+        f"_{end:%Y%m%dT%H%M%S}.raw.json"
+    )
+
+    if output_path.exists():
+        return str(output_path)
+
+    items = fetch_between(start, end)
+
+    temporary_path = output_path.with_suffix(".tmp")
+
+    temporary_path.write_text(
+        json.dumps(items, ensure_ascii=False),
+        encoding="utf-8"
+    )
+
+    temporary_path.replace(output_path)
+
+    return str(output_path)
 
 def main():
 
